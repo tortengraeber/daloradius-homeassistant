@@ -1,0 +1,599 @@
+# =============================================================================
+# RADIUS-Benutzerverwaltung und Netzwerk-Statistik für Home Assistant
+# Gehört nach: /config/packages/radius.yaml
+#
+# Vorher anpassen:
+#   - 192.168.1.10 → IP des Servers mit der RADIUS-API (Suchen & Ersetzen, 7 Stellen)
+#   - in /config/secrets.yaml:   radius_api_auth: "Bearer <TOKEN-vom-Server>"
+#
+# Projekt: https://github.com/tortengraeber/daloradius-homeassistant  ·  Lizenz: MIT
+# =============================================================================
+
+# ---------------------------------------------------------------------------
+# Sensoren (Abfrage der API)
+# ---------------------------------------------------------------------------
+rest:
+  - resource: http://192.168.1.10:8088/stats
+    headers:
+      Authorization: !secret radius_api_auth
+    scan_interval: 60
+    timeout: 10
+    sensor:
+      - name: RADIUS aktive Sessions
+        unique_id: radius_aktive_sessions
+        icon: mdi:lan-connect
+        unit_of_measurement: Sessions
+        state_class: measurement
+        value_template: "{{ value_json.active_sessions }}"
+        json_attributes:
+          - online
+          - online_users
+      - name: RADIUS Download heute
+        unique_id: radius_download_heute
+        icon: mdi:download-network
+        device_class: data_size
+        unit_of_measurement: MB
+        state_class: measurement
+        value_template: "{{ value_json.today_download_mb }}"
+      - name: RADIUS Upload heute
+        unique_id: radius_upload_heute
+        icon: mdi:upload-network
+        device_class: data_size
+        unit_of_measurement: MB
+        state_class: measurement
+        value_template: "{{ value_json.today_upload_mb }}"
+      - name: RADIUS Nutzung heute
+        unique_id: radius_nutzung_heute
+        icon: mdi:chart-bar
+        device_class: data_size
+        unit_of_measurement: MB
+        state_class: measurement
+        value_template: "{{ (value_json.today_download_mb + value_json.today_upload_mb) | round(1) }}"
+        json_attributes:
+          - today_per_user
+      - name: RADIUS abgelehnte Logins
+        unique_id: radius_abgelehnte_logins
+        icon: mdi:account-cancel
+        unit_of_measurement: Versuche
+        state_class: measurement
+        value_template: "{{ value_json.rejects_last_hour }}"
+        json_attributes:
+          - recent_rejects
+
+  - resource: http://192.168.1.10:8088/users
+    headers:
+      Authorization: !secret radius_api_auth
+    scan_interval: 300
+    timeout: 10
+    sensor:
+      - name: RADIUS Benutzer
+        unique_id: radius_benutzer
+        icon: mdi:account-group
+        unit_of_measurement: Benutzer
+        value_template: "{{ value_json.count }}"
+        json_attributes:
+          - users
+          - groups_available
+
+binary_sensor:
+  - platform: rest
+    name: RADIUS-API erreichbar
+    unique_id: radius_api_erreichbar
+    resource: http://192.168.1.10:8088/health
+    device_class: connectivity
+    scan_interval: 120
+    value_template: "{{ value_json.status == 'ok' }}"
+
+# Status des ausgewählten Geräts als eigener Sensor (für die Kachel im Dashboard)
+template:
+  - sensor:
+      - name: RADIUS ausgewähltes Gerät
+        unique_id: radius_auswahl_status
+        icon: >-
+          {% set ziel = states('input_select.radius_benutzer').split(' — ') | last %}
+          {% set u = state_attr('sensor.radius_benutzer', 'users') | default([], true)
+               | selectattr('username', 'eq', ziel) | list | first | default(none) %}
+          {% set online = state_attr('sensor.radius_aktive_sessions', 'online') | default([], true)
+               | selectattr('username', 'eq', ziel) | list | count > 0 %}
+          {% if not u %}mdi:account-question
+          {% elif u.disabled %}mdi:account-lock
+          {% elif online %}mdi:account-check
+          {% else %}mdi:account-clock{% endif %}
+        state: >-
+          {% set ziel = states('input_select.radius_benutzer').split(' — ') | last %}
+          {% set u = state_attr('sensor.radius_benutzer', 'users') | default([], true)
+               | selectattr('username', 'eq', ziel) | list | first | default(none) %}
+          {% set sess = state_attr('sensor.radius_aktive_sessions', 'online') | default([], true)
+               | selectattr('username', 'eq', ziel) | list %}
+          {% set ns = namespace(t='kein Gerät ausgewählt') %}
+          {% if u %}
+            {% set ts = sess[0].since if sess and sess[0].since else u.last_seen %}
+            {% set datum = (ts[8:10] ~ '.' ~ ts[5:7] ~ '.' ~ ts[0:4] ~ ' ' ~ ts[11:16]) if ts else '' %}
+            {% if sess %}{% set ns.t = 'Online seit ' ~ (datum or '?') %}
+            {% elif datum %}{% set ns.t = 'Offline seit ' ~ datum %}
+            {% else %}{% set ns.t = 'Offline – noch nie verbunden' %}{% endif %}
+            {% if u.disabled %}{% set ns.t = 'Gesperrt · ' ~ ns.t %}{% endif %}
+          {% endif %}
+          {{ ns.t }}
+
+# ---------------------------------------------------------------------------
+# Auswahlfeld für den Benutzer, der bearbeitet/gesperrt/gelöscht wird
+# ---------------------------------------------------------------------------
+input_select:
+  radius_benutzer:
+    name: RADIUS-Benutzer
+    icon: mdi:account
+    options:
+      - "–"
+  # Gruppenlisten werden automatisch aus der Datenbank befüllt ("gruppe · VLAN 20")
+  radius_gruppe:
+    name: Gruppe / VLAN
+    icon: mdi:lan
+    options:
+      - "(keine Gruppe)"
+  radius_neu_gruppe:
+    name: Gruppe / VLAN
+    icon: mdi:lan
+    options:
+      - "(keine Gruppe)"
+
+# Formularfelder zum Bearbeiten (werden beim Auswählen eines Geräts befüllt)
+input_text:
+  radius_vorname:
+    name: Vorname / Gerätename
+    icon: mdi:card-account-details
+    max: 200
+  radius_nachname:
+    name: Nachname
+    icon: mdi:card-account-details-outline
+    max: 200
+  radius_email:
+    name: E-Mail
+    icon: mdi:email
+    max: 200
+  # Formularfelder für ein neues Gerät
+  radius_neu_benutzername:
+    name: MAC-Adresse (= Benutzername und Passwort)
+    icon: mdi:identifier
+    max: 64
+    # nach jedem Neustart leer; nur gültige MAC-Adressen (mit : oder -), leer ist erlaubt
+    initial: ""
+    pattern: "^(([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2})?$"
+  radius_neu_vorname:
+    name: Vorname / Gerätename
+    icon: mdi:card-account-details
+    max: 200
+
+# ---------------------------------------------------------------------------
+# Aufrufe der API
+# ---------------------------------------------------------------------------
+rest_command:
+  radius_user_create:
+    url: http://192.168.1.10:8088/users
+    method: POST
+    headers:
+      Authorization: !secret radius_api_auth
+    content_type: application/json
+    timeout: 10
+    payload: >-
+      {{ {'username': username, 'password': password | default(''),
+          'group': group | default(''), 'firstname': firstname | default(''),
+          'lastname': lastname | default(''), 'email': email | default('')} | to_json }}
+
+  radius_user_update:
+    url: "http://192.168.1.10:8088/users/{{ username | urlencode }}"
+    method: PUT
+    headers:
+      Authorization: !secret radius_api_auth
+    content_type: application/json
+    timeout: 10
+    payload: >-
+      {{ {'password': password | default(''), 'group': group | default(''),
+          'firstname': firstname | default(''), 'lastname': lastname | default(''),
+          'email': email | default('')} | to_json }}
+
+  radius_user_delete:
+    url: "http://192.168.1.10:8088/users/{{ username | urlencode }}?purge_accounting={{ 'true' if purge | default(false) else 'false' }}"
+    method: DELETE
+    headers:
+      Authorization: !secret radius_api_auth
+    timeout: 10
+
+  radius_user_set_state:
+    # state: "disable" oder "enable"
+    url: "http://192.168.1.10:8088/users/{{ username | urlencode }}/{{ state }}"
+    method: POST
+    headers:
+      Authorization: !secret radius_api_auth
+    timeout: 10
+
+# ---------------------------------------------------------------------------
+# Skripte – in der Oberfläche anklicken, die Felder erscheinen als Formular
+# ---------------------------------------------------------------------------
+script:
+  radius_benutzer_anlegen:
+    alias: RADIUS-Benutzer anlegen
+    icon: mdi:account-plus
+    mode: queued
+    fields:
+      username:
+        name: MAC-Adresse
+        description: wird auch als Passwort verwendet
+        required: true
+        selector:
+          text:
+      group:
+        name: Gruppe (optional)
+        selector:
+          text:
+      firstname:
+        name: Vorname (optional)
+        selector:
+          text:
+      lastname:
+        name: Nachname (optional)
+        selector:
+          text:
+      email:
+        name: E-Mail (optional)
+        selector:
+          text:
+            type: email
+    sequence:
+      - action: rest_command.radius_user_create
+        data:
+          username: "{{ username | trim }}"
+          group: "{{ group | default('') | trim }}"
+          firstname: "{{ firstname | default('') }}"
+          lastname: "{{ lastname | default('') }}"
+          email: "{{ email | default('') }}"
+        response_variable: antwort
+      - action: script.radius_ergebnis
+        data:
+          aktion: Anlegen von {{ username }}
+          status: "{{ antwort.status }}"
+          inhalt: "{{ antwort.content }}"
+
+  radius_benutzer_bearbeiten:
+    alias: RADIUS-Benutzer bearbeiten
+    icon: mdi:account-edit
+    mode: queued
+    description: Leere Felder bleiben unverändert. Gruppe "-" entfernt die Gruppe.
+    fields:
+      username:
+        name: Benutzername
+        description: leer = Benutzer aus dem Auswahlfeld
+        selector:
+          text:
+      group:
+        name: Neue Gruppe
+        selector:
+          text:
+      firstname:
+        name: Vorname
+        selector:
+          text:
+      lastname:
+        name: Nachname
+        selector:
+          text:
+      email:
+        name: E-Mail
+        selector:
+          text:
+            type: email
+    sequence:
+      - variables:
+          ziel: >-
+            {{ (username | default('') | trim)
+               or (states('input_select.radius_benutzer').split(' — ') | last) }}
+      - condition: template
+        value_template: "{{ ziel not in ['', '–', 'unknown', 'unavailable'] }}"
+      - action: rest_command.radius_user_update
+        data:
+          username: "{{ ziel }}"
+          group: "{{ group | default('') | trim }}"
+          firstname: "{{ firstname | default('') }}"
+          lastname: "{{ lastname | default('') }}"
+          email: "{{ email | default('') }}"
+        response_variable: antwort
+      - action: script.radius_ergebnis
+        data:
+          aktion: Ändern von {{ ziel }}
+          status: "{{ antwort.status }}"
+          inhalt: "{{ antwort.content }}"
+
+  radius_benutzer_loeschen:
+    alias: RADIUS-Benutzer löschen
+    icon: mdi:account-remove
+    mode: queued
+    fields:
+      username:
+        name: Benutzername
+        description: leer = Benutzer aus dem Auswahlfeld
+        selector:
+          text:
+      purge:
+        name: Auch Verbindungsverlauf löschen
+        default: false
+        selector:
+          boolean:
+    sequence:
+      - variables:
+          ziel: >-
+            {{ (username | default('') | trim)
+               or (states('input_select.radius_benutzer').split(' — ') | last) }}
+      - condition: template
+        value_template: "{{ ziel not in ['', '–', 'unknown', 'unavailable'] }}"
+      - action: rest_command.radius_user_delete
+        data:
+          username: "{{ ziel }}"
+          purge: "{{ purge | default(false) }}"
+        response_variable: antwort
+      - action: script.radius_ergebnis
+        data:
+          aktion: Löschen von {{ ziel }}
+          status: "{{ antwort.status }}"
+          inhalt: "{{ antwort.content }}"
+
+  radius_benutzer_sperren:
+    alias: RADIUS-Benutzer sperren
+    icon: mdi:account-lock
+    mode: queued
+    fields:
+      username:
+        name: Benutzername
+        description: leer = Benutzer aus dem Auswahlfeld
+        selector:
+          text:
+    sequence:
+      - variables:
+          ziel: >-
+            {{ (username | default('') | trim)
+               or (states('input_select.radius_benutzer').split(' — ') | last) }}
+      - condition: template
+        value_template: "{{ ziel not in ['', '–', 'unknown', 'unavailable'] }}"
+      - action: rest_command.radius_user_set_state
+        data:
+          username: "{{ ziel }}"
+          state: disable
+        response_variable: antwort
+      - action: script.radius_ergebnis
+        data:
+          aktion: Sperren von {{ ziel }}
+          status: "{{ antwort.status }}"
+          inhalt: "{{ antwort.content }}"
+
+  radius_benutzer_entsperren:
+    alias: RADIUS-Benutzer entsperren
+    icon: mdi:account-lock-open
+    mode: queued
+    fields:
+      username:
+        name: Benutzername
+        description: leer = Benutzer aus dem Auswahlfeld
+        selector:
+          text:
+    sequence:
+      - variables:
+          ziel: >-
+            {{ (username | default('') | trim)
+               or (states('input_select.radius_benutzer').split(' — ') | last) }}
+      - condition: template
+        value_template: "{{ ziel not in ['', '–', 'unknown', 'unavailable'] }}"
+      - action: rest_command.radius_user_set_state
+        data:
+          username: "{{ ziel }}"
+          state: enable
+        response_variable: antwort
+      - action: script.radius_ergebnis
+        data:
+          aktion: Entsperren von {{ ziel }}
+          status: "{{ antwort.status }}"
+          inhalt: "{{ antwort.content }}"
+
+  # Formular mit den aktuellen Daten des ausgewählten Geräts füllen
+  radius_formular_laden:
+    alias: RADIUS Formular laden
+    icon: mdi:form-select
+    mode: restart
+    sequence:
+      - variables:
+          ziel: "{{ states('input_select.radius_benutzer').split(' — ') | last }}"
+          benutzer: >-
+            {{ state_attr('sensor.radius_benutzer', 'users') | default([], true)
+               | selectattr('username', 'eq', ziel) | list | first | default({}, true) }}
+          gruppe_option: >-
+            {% set g = (benutzer.groups | default([], true) | first) | default('', true) %}
+            {% set ns = namespace(treffer='(keine Gruppe)') %}
+            {% for o in state_attr('input_select.radius_gruppe', 'options') | default([], true) %}
+              {% if g and (o.split(' · ') | first) == g %}{% set ns.treffer = o %}{% endif %}
+            {% endfor %}
+            {{ ns.treffer }}
+      - condition: template
+        value_template: "{{ benutzer is mapping and benutzer | count > 0 }}"
+      - action: input_text.set_value
+        target: { entity_id: input_text.radius_vorname }
+        data: { value: "{{ benutzer.firstname | default('') }}" }
+      - action: input_text.set_value
+        target: { entity_id: input_text.radius_nachname }
+        data: { value: "{{ benutzer.lastname | default('') }}" }
+      - action: input_text.set_value
+        target: { entity_id: input_text.radius_email }
+        data: { value: "{{ benutzer.email | default('') }}" }
+      - action: input_select.select_option
+        target: { entity_id: input_select.radius_gruppe }
+        data: { option: "{{ gruppe_option }}" }
+
+  # Formular speichern (Gruppe, Namen, E-Mail)
+  radius_formular_speichern:
+    alias: RADIUS Änderungen speichern
+    icon: mdi:content-save
+    mode: queued
+    sequence:
+      - variables:
+          ziel: "{{ states('input_select.radius_benutzer').split(' — ') | last }}"
+          gruppe: "{{ states('input_select.radius_gruppe').split(' · ') | first }}"
+      - condition: template
+        value_template: "{{ ziel not in ['', '–', 'unknown', 'unavailable'] }}"
+      - action: rest_command.radius_user_update
+        data:
+          username: "{{ ziel }}"
+          group: "{{ '-' if gruppe == '(keine Gruppe)' else gruppe }}"
+          firstname: "{{ states('input_text.radius_vorname') }}"
+          lastname: "{{ states('input_text.radius_nachname') }}"
+          email: "{{ states('input_text.radius_email') }}"
+        response_variable: antwort
+      - action: script.radius_ergebnis
+        data:
+          aktion: Ändern von {{ states('input_select.radius_benutzer') }}
+          status: "{{ antwort.status }}"
+          inhalt: "{{ antwort.content }}"
+      - action: script.radius_formular_laden
+
+  # Neues Gerät aus dem Formular "Neues Gerät" anlegen
+  radius_neu_anlegen:
+    alias: RADIUS neues Gerät anlegen
+    icon: mdi:account-plus
+    mode: queued
+    sequence:
+      - variables:
+          neu: "{{ states('input_text.radius_neu_benutzername') | trim | lower | replace('-', ':') }}"
+          gruppe: "{{ states('input_select.radius_neu_gruppe').split(' · ') | first }}"
+      - if:
+          - condition: template
+            value_template: "{{ neu == '' }}"
+        then:
+          - action: persistent_notification.create
+            data:
+              notification_id: radius_fehler
+              title: "RADIUS: Neues Gerät"
+              message: Bitte zuerst die MAC-Adresse des Geräts eintragen.
+          - stop: Keine MAC-Adresse eingetragen
+      - action: rest_command.radius_user_create
+        data:
+          username: "{{ neu }}"
+          group: "{{ '' if gruppe == '(keine Gruppe)' else gruppe }}"
+          firstname: "{{ states('input_text.radius_neu_vorname') }}"
+        response_variable: antwort
+      - action: script.radius_ergebnis
+        data:
+          aktion: Anlegen von {{ neu }}
+          status: "{{ antwort.status }}"
+          inhalt: "{{ antwort.content }}"
+      - if:
+          - condition: template
+            value_template: "{{ antwort.status | int(0) == 201 }}"
+        then:
+          - action: input_text.set_value
+            target: { entity_id: input_text.radius_neu_benutzername }
+            data: { value: "" }
+          - action: input_text.set_value
+            target: { entity_id: input_text.radius_neu_vorname }
+            data: { value: "" }
+
+  # Gemeinsame Auswertung: Fehler als Benachrichtigung, danach Sensoren aktualisieren
+  radius_ergebnis:
+    alias: RADIUS Ergebnis auswerten
+    mode: queued
+    sequence:
+      - if:
+          - condition: template
+            value_template: "{{ status | int(0) >= 400 or status | int(0) == 0 }}"
+        then:
+          - action: persistent_notification.create
+            data:
+              notification_id: radius_fehler
+              title: "RADIUS: {{ aktion }} fehlgeschlagen"
+              message: |
+                {% set d = inhalt.detail if inhalt is mapping and 'detail' in inhalt else inhalt %}
+                {% if d is string %}{{ d }}
+                {% elif d is iterable %}{% for e in d %}- {{ e.loc | last }}: {{ e.msg }}
+                {% endfor %}
+                {% else %}HTTP-Status {{ status }}{% endif %}
+        else:
+          - action: persistent_notification.dismiss
+            data:
+              notification_id: radius_fehler
+      - action: homeassistant.update_entity
+        target:
+          entity_id:
+            - sensor.radius_benutzer
+            - sensor.radius_aktive_sessions
+
+# ---------------------------------------------------------------------------
+# Automationen
+# ---------------------------------------------------------------------------
+automation:
+  - id: radius_benutzerliste_synchronisieren
+    alias: RADIUS Benutzerliste ins Auswahlfeld übernehmen
+    mode: queued
+    triggers:
+      - trigger: state
+        entity_id: sensor.radius_benutzer
+        attribute: users
+      - trigger: state
+        entity_id: sensor.radius_benutzer
+        attribute: groups_available
+      - trigger: homeassistant
+        event: start
+    actions:
+      - action: input_select.set_options
+        target:
+          entity_id: input_select.radius_benutzer
+        data:
+          # Anzeige "Name — Benutzername", sortiert nach Name; ohne Namen nur Benutzername
+          options: >-
+            {% set ns = namespace(o=[]) %}
+            {% for u in state_attr('sensor.radius_benutzer', 'users')
+                 | default([], true) | sort(attribute='name') %}
+              {% set ns.o = ns.o + [(u.name ~ ' — ' ~ u.username) if u.name else u.username] %}
+            {% endfor %}
+            {{ ns.o if ns.o | count > 0 else ['–'] }}
+      - action: input_select.set_options
+        target:
+          entity_id:
+            - input_select.radius_gruppe
+            - input_select.radius_neu_gruppe
+        data:
+          options: >-
+            {% set ns = namespace(o=['(keine Gruppe)']) %}
+            {% for g in state_attr('sensor.radius_benutzer', 'groups_available') | default([], true) %}
+              {% set ns.o = ns.o + [g.name ~ ((' · VLAN ' ~ g.vlan) if g.vlan else '')] %}
+            {% endfor %}
+            {{ ns.o }}
+      - if:
+          - condition: template
+            value_template: "{{ trigger.platform == 'homeassistant' }}"
+        then:
+          - action: script.radius_formular_laden
+
+  - id: radius_formular_bei_auswahl_laden
+    alias: RADIUS Formular bei Geräteauswahl laden
+    mode: restart
+    triggers:
+      - trigger: state
+        entity_id: input_select.radius_benutzer
+    actions:
+      - action: script.radius_formular_laden
+
+  - id: radius_viele_fehlversuche
+    alias: RADIUS Warnung bei vielen abgelehnten Logins
+    mode: single
+    triggers:
+      - trigger: numeric_state
+        entity_id: sensor.radius_abgelehnte_logins
+        above: 10
+    actions:
+      - action: persistent_notification.create
+        data:
+          notification_id: radius_fehlversuche
+          title: RADIUS – viele abgelehnte Logins
+          message: >-
+            In der letzten Stunde wurden {{ states('sensor.radius_abgelehnte_logins') }}
+            Anmeldungen abgelehnt. Zuletzt betroffen:
+            {{ state_attr('sensor.radius_abgelehnte_logins', 'recent_rejects')
+               | default([], true) | map(attribute='username') | unique | join(', ') }}
+      # Für eine Handy-Benachrichtigung zusätzlich z. B.:
+      # - action: notify.mobile_app_dein_handy
+      #   data: { title: "RADIUS", message: "Viele abgelehnte Logins" }

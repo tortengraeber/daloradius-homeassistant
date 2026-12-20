@@ -1,0 +1,349 @@
+# Dashboard-Ansicht "Netzwerk / RADIUS"
+# Einfügen: Dashboard → Bearbeiten → Ansicht hinzufügen → ⋮ → "Im YAML-Code bearbeiten"
+# Benötigt aus HACS: ApexCharts Card, config-template-card, card-mod, Expander Card
+title: RADIUS
+path: radius
+icon: mdi:wifi-lock
+type: sections
+max_columns: 2
+sections:
+- type: grid
+  column_span: 2
+  cards:
+  - type: heading
+    heading: Netzwerk heute
+    icon: mdi:lan
+  - type: tile
+    entity: sensor.radius_aktive_sessions
+    name: Online
+    grid_options:
+      columns: 2
+  - type: tile
+    entity: sensor.radius_benutzer
+    name: Benutzer
+    grid_options:
+      columns: 2
+  - type: tile
+    entity: sensor.radius_download_heute
+    name: Download
+    grid_options:
+      columns: 2
+  - type: tile
+    entity: sensor.radius_upload_heute
+    name: Upload
+    grid_options:
+      columns: 2
+  - type: tile
+    entity: sensor.radius_abgelehnte_logins
+    name: Abgelehnt (1 h)
+    grid_options:
+      columns: 2
+  - type: tile
+    entity: binary_sensor.radius_api_erreichbar
+    name: RADIUS-API
+    grid_options:
+      columns: 2
+  - type: custom:expander-card
+    expanded: false
+    title-card-clickable: true
+    title-card:
+      type: markdown
+      content: |
+        {% set ges = states('sensor.radius_nutzung_heute') | float(0) / 1000 %}
+        {% set dl = states('sensor.radius_download_heute') | float(0) / 1000 %}
+        {% set ul = states('sensor.radius_upload_heute') | float(0) / 1000 %}
+        ### 🍩 Verbrauch heute: {{ ('%.2f' | format(ges)) | replace('.', ',') }} GB <small>(↓ {{ ('%.2f' | format(dl)) | replace('.', ',') }} GB · ↑ {{ ('%.2f' | format(ul)) | replace('.', ',') }} GB)</small>
+    cards:
+    - type: custom:config-template-card
+      entities:
+      - sensor.radius_nutzung_heute
+      - sensor.radius_benutzer
+      variables:
+        top: |
+          (() => {
+            const users = states['sensor.radius_benutzer']?.attributes?.users || [];
+            const names = Object.fromEntries(users.map(u => [u.username, u.name || u.username]));
+            const per = states['sensor.radius_nutzung_heute']?.attributes?.today_per_user || [];
+            const gb = mb => Math.round(mb / 100) / 10;
+            const top = per.slice(0, 7).map(x => ({ name: names[x.username] || x.username, gb: gb(x.total_mb) }));
+            top.push({ name: 'Rest', gb: gb(per.slice(7).reduce((s, x) => s + x.total_mb, 0)) });
+            while (top.length < 8) top.push({ name: '–', gb: 0 });
+            return top;
+          })()
+      card:
+        type: custom:apexcharts-card
+        chart_type: donut
+        header:
+          show: false
+        apex_config:
+          legend:
+            position: right
+            fontSize: 14px
+          dataLabels:
+            formatter: 'EVAL:(val) => Number(val).toLocaleString(''de-AT'', { maximumFractionDigits: 1 }) + '' %'''
+            style:
+              fontSize: 13px
+          tooltip:
+            y:
+              formatter: 'EVAL:(v) => Number(v).toLocaleString(''de-AT'', { maximumFractionDigits: 2 }) + '' GB'''
+          plotOptions:
+            pie:
+              donut:
+                labels:
+                  show: true
+                  value:
+                    formatter: 'EVAL:(v) => Number(v).toLocaleString(''de-AT'', { maximumFractionDigits: 2 })'
+                  total:
+                    show: true
+                    label: Gesamt
+                    formatter: 'EVAL:(w) => w.globals.seriesTotals.reduce((a, b) => a + b, 0).toLocaleString(''de-AT'', { maximumFractionDigits: 2 }) + '' GB'''
+                    fontSize: 18px
+                size: 60%
+          chart:
+            height: 480
+        series:
+        - entity: sensor.radius_nutzung_heute
+          name: ${top[0].name}
+          unit: GB
+          float_precision: 2
+          data_generator: return [[new Date().getTime(), ${top[0].gb}]];
+        - entity: sensor.radius_nutzung_heute
+          name: ${top[1].name}
+          unit: GB
+          float_precision: 2
+          data_generator: return [[new Date().getTime(), ${top[1].gb}]];
+        - entity: sensor.radius_nutzung_heute
+          name: ${top[2].name}
+          unit: GB
+          float_precision: 2
+          data_generator: return [[new Date().getTime(), ${top[2].gb}]];
+        - entity: sensor.radius_nutzung_heute
+          name: ${top[3].name}
+          unit: GB
+          float_precision: 2
+          data_generator: return [[new Date().getTime(), ${top[3].gb}]];
+        - entity: sensor.radius_nutzung_heute
+          name: ${top[4].name}
+          unit: GB
+          float_precision: 2
+          data_generator: return [[new Date().getTime(), ${top[4].gb}]];
+        - entity: sensor.radius_nutzung_heute
+          name: ${top[5].name}
+          unit: GB
+          float_precision: 2
+          data_generator: return [[new Date().getTime(), ${top[5].gb}]];
+        - entity: sensor.radius_nutzung_heute
+          name: ${top[6].name}
+          unit: GB
+          float_precision: 2
+          data_generator: return [[new Date().getTime(), ${top[6].gb}]];
+        - entity: sensor.radius_nutzung_heute
+          name: ${top[7].name}
+          unit: GB
+          float_precision: 2
+          data_generator: return [[new Date().getTime(), ${top[7].gb}]];
+    grid_options:
+      columns: full
+      rows: auto
+  - type: custom:expander-card
+    expanded: false
+    title-card-clickable: true
+    title-card:
+      type: markdown
+      content: |
+        {% set users = state_attr('sensor.radius_benutzer', 'users') or [] %}
+        {% set v = state_attr('sensor.radius_nutzung_heute', 'today_per_user') or [] %}
+        {% set summe = v | sum(attribute='total_mb') %}
+        ### 📊 Verbrauch je Gerät: {{ ('%.2f' | format(summe / 1000)) | replace('.', ',') }} GB · {{ v | count }} Geräte
+    cards:
+    - type: markdown
+      card_mod:
+        style:
+          .: |
+            ha-card { max-height: 480px; overflow-y: auto; }
+          ha-markdown $: |
+            table { width: 100%; }
+            th { position: sticky; top: 0; z-index: 1;
+                 background: var(--ha-card-background, var(--card-background-color)); }
+      content: |
+        {% set users = state_attr('sensor.radius_benutzer', 'users') or [] %}
+        {% set v = state_attr('sensor.radius_nutzung_heute', 'today_per_user') or [] %}
+        {% set summe = v | sum(attribute='total_mb') %}
+        {% if v | count == 0 %}*Noch keine Daten*{% else %}
+        | # | Gerät | Gruppe | Gesamt | Anteil | ↓ Download | ↑ Upload | Sessions |
+        |--:|:--|:--|--:|--:|--:|--:|--:|
+        {% for x in v %}{% set u = users | selectattr('username', 'eq', x.username) | list %}{% set name = u[0].name if u and u[0].name else x.username %}| {{ loop.index }} | **{{ name }}**{% if not u %} <small>(Gast)</small>{% endif %} | {{ (u[0].groups | first) if u and u[0].groups else '–' }} | **{{ ('%.2f' | format(x.total_mb / 1000)) | replace('.', ',') }} GB** | {{ ('%.1f' | format(100 * x.total_mb / summe)) | replace('.', ',') if summe else 0 }} % | {{ ('%.2f' | format(x.download_mb / 1000)) | replace('.', ',') }} GB | {{ ('%.2f' | format(x.upload_mb / 1000)) | replace('.', ',') }} GB | {{ x.sessions }} |
+        {% endfor %}{% endif %}
+    grid_options:
+      columns: full
+      rows: auto
+- type: grid
+  column_span: 2
+  cards:
+  - type: custom:expander-card
+    expanded: false
+    title-card-clickable: true
+    title-card:
+      type: markdown
+      content: |
+        {% set users = state_attr('sensor.radius_benutzer', 'users') or [] %}
+        {% set s = state_attr('sensor.radius_aktive_sessions', 'online') or [] %}
+        {% set bekannt = users | map(attribute='username') | list %}
+        {% set gaeste = s | rejectattr('username', 'in', bekannt) | list | count %}
+        ### 🟢 Gerade verbunden: {{ s | map(attribute='username') | unique | list | count }} Geräte{% if gaeste %} · davon {{ gaeste }} {{ 'Gast' if gaeste == 1 else 'Gäste' }}{% endif %}
+    cards:
+    - type: markdown
+      card_mod:
+        style:
+          .: |
+            ha-card { max-height: 420px; overflow-y: auto; }
+          ha-markdown $: |
+            table { width: 100%; }
+            th { position: sticky; top: 0; z-index: 1;
+                 background: var(--ha-card-background, var(--card-background-color)); }
+      content: |
+        {% set users = state_attr('sensor.radius_benutzer', 'users') or [] %}
+        {% set ns = namespace(vlans={}) %}
+        {% for g in state_attr('sensor.radius_benutzer', 'groups_available') or [] %}{% set ns.vlans = dict(ns.vlans, **{g.name: g.vlan}) %}{% endfor %}
+        {% set s = state_attr('sensor.radius_aktive_sessions', 'online') or [] %}
+        {% if s | count == 0 %}*Niemand verbunden*{% else %}
+        | Gerät | Gruppe / VLAN | IP | seit | ↓ MB | ↑ MB |
+        |:--|:--|:--|:--|--:|--:|
+        {% for x in s | sort(attribute='download_mb', reverse=true) %}{% set u = users | selectattr('username', 'eq', x.username) | list %}{% set name = u[0].name if u and u[0].name else x.username %}{% set g = (u[0].groups | first) if u and u[0].groups else '' %}| **{{ name }}**{% if not u %} <small>(Gast)</small>{% endif %} | {{ g or '–' }}{% if ns.vlans.get(g) and (g | regex_replace('[^0-9]', '')) != ns.vlans.get(g) %} · ⚠️ VLAN {{ ns.vlans.get(g) }}{% endif %} | {{ x.ip or '–' }} | {{ (x.since[8:10] ~ '.' ~ x.since[5:7] ~ '.' ~ x.since[0:4] ~ ' ' ~ x.since[11:]) if x.since else '–' }} | {{ x.download_mb }} | {{ x.upload_mb }} |
+        {% endfor %}{% endif %}
+    grid_options:
+      columns: full
+      rows: auto
+- type: grid
+  cards:
+  - type: heading
+    heading: Benutzer bearbeiten
+    icon: mdi:account-edit
+  - type: tile
+    entity: input_select.radius_benutzer
+    name: Ausgewähltes Gerät
+    features:
+    - type: select-options
+    hide_state: true
+    grid_options:
+      columns: full
+  - type: markdown
+    content: |
+      {% set ziel = states('input_select.radius_benutzer').split(' — ') | last %}
+      {% set u = (state_attr('sensor.radius_benutzer', 'users') or []) | selectattr('username', 'eq', ziel) | list | first | default(none) %}
+      {% set sess = (state_attr('sensor.radius_aktive_sessions', 'online') or []) | selectattr('username', 'eq', ziel) | list %}
+      {% set use = (state_attr('sensor.radius_nutzung_heute', 'today_per_user') or []) | selectattr('username', 'eq', ziel) | list | first | default(none) %}
+      {% set ns = namespace(vlan='') %}
+      {% for g in state_attr('sensor.radius_benutzer', 'groups_available') or [] %}{% if u and g.name in u.groups %}{% set ns.vlan = g.vlan %}{% endif %}{% endfor %}
+      {% if not u %}<ha-alert alert-type="info">Kein Gerät ausgewählt</ha-alert>
+      {% else %}
+      {% set zuletzt = (u.last_seen[8:10] ~ '.' ~ u.last_seen[5:7] ~ '.' ~ u.last_seen[0:4] ~ ' ' ~ u.last_seen[11:16]) if u.last_seen else '' %}
+      {% set seit = (sess[0].since[8:10] ~ '.' ~ sess[0].since[5:7] ~ '.' ~ sess[0].since[0:4] ~ ' ' ~ sess[0].since[11:16]) if sess and sess[0].since else '' %}
+      {% if u.disabled %}<ha-alert alert-type="error" title="Gesperrt">{% if sess %}noch verbunden seit {{ seit or '?' }} – getrennt erst bei der nächsten Anmeldung{% elif zuletzt %}offline seit {{ zuletzt }}{% else %}noch nie verbunden{% endif %}</ha-alert>
+      {% elif sess %}<ha-alert alert-type="success" title="Online seit {{ seit or '?' }}">{% if sess[0].ip %}IP {{ sess[0].ip }}{% endif %}</ha-alert>
+      {% elif zuletzt %}<ha-alert alert-type="warning" title="Offline">zuletzt online: {{ zuletzt }}</ha-alert>
+      {% else %}<ha-alert alert-type="warning" title="Offline">noch nie verbunden</ha-alert>
+      {% endif %}
+      **Gruppe:** {{ u.groups | join(', ') or 'keine' }}{% if ns.vlan %} · **VLAN {{ ns.vlan }}**{% endif %}<br>
+      **Verbrauch heute:** {{ ('%.2f' | format(use.total_mb / 1000)) | replace('.', ',') ~ ' GB' if use else '–' }}
+      {% endif %}
+  - type: entities
+    show_header_toggle: false
+    entities:
+    - entity: input_select.radius_gruppe
+    - entity: input_text.radius_vorname
+    - entity: input_text.radius_nachname
+    - entity: input_text.radius_email
+  - type: button
+    name: Änderungen speichern
+    icon: mdi:content-save
+    tap_action:
+      action: perform-action
+      perform_action: script.radius_formular_speichern
+      confirmation:
+        text: Änderungen speichern? Eine neue Gruppe/VLAN gilt ab der nächsten Anmeldung des Geräts.
+    grid_options:
+      columns: full
+      rows: 1
+  - type: button
+    name: Sperren
+    icon: mdi:account-lock
+    tap_action:
+      action: perform-action
+      perform_action: script.radius_benutzer_sperren
+      confirmation:
+        text: Ausgewählten Benutzer sperren? Er kann sich danach nicht mehr anmelden.
+  - type: button
+    name: Entsperren
+    icon: mdi:account-lock-open
+    tap_action:
+      action: perform-action
+      perform_action: script.radius_benutzer_entsperren
+  - type: button
+    name: Löschen
+    icon: mdi:account-remove
+    tap_action:
+      action: perform-action
+      perform_action: script.radius_benutzer_loeschen
+      confirmation:
+        text: Ausgewählten Benutzer wirklich endgültig löschen?
+- type: grid
+  cards:
+  - type: heading
+    heading: Neues Gerät
+    icon: mdi:account-plus
+  - type: entities
+    show_header_toggle: false
+    entities:
+    - entity: input_text.radius_neu_benutzername
+    - entity: input_text.radius_neu_vorname
+    - entity: input_select.radius_neu_gruppe
+  - type: button
+    name: Anlegen
+    icon: mdi:account-plus
+    tap_action:
+      action: perform-action
+      perform_action: script.radius_neu_anlegen
+      confirmation:
+        text: Neues Gerät mit diesen Daten anlegen?
+    grid_options:
+      columns: full
+      rows: 1
+  - type: markdown
+    title: Letzte abgelehnte Logins
+    content: |
+      {% set r = state_attr('sensor.radius_abgelehnte_logins', 'recent_rejects') or [] %}
+      {% for x in r %}- {{ (x.time[8:10] ~ '.' ~ x.time[5:7] ~ '.' ~ x.time[0:4] ~ ' ' ~ x.time[11:16]) if x.time else '–' }} – **{{ x.username }}**
+      {% else %}*Keine*{% endfor %}
+- type: grid
+  column_span: 2
+  cards:
+  - type: custom:expander-card
+    expanded: false
+    title-card-clickable: true
+    title-card:
+      type: markdown
+      content: |
+        {% set u = state_attr('sensor.radius_benutzer', 'users') or [] %}
+        ### 👥 Alle Geräte: {{ u | count }} <small>(🟢 {{ u | selectattr('online') | list | count }} online · 🔒 {{ u | selectattr('disabled') | list | count }} gesperrt)</small>
+    cards:
+    - type: markdown
+      card_mod:
+        style:
+          .: |
+            ha-card { max-height: 560px; overflow-y: auto; }
+          ha-markdown $: |
+            table { width: 100%; }
+            th { position: sticky; top: 0; z-index: 1;
+                 background: var(--ha-card-background, var(--card-background-color)); }
+      content: |
+        {% set u = state_attr('sensor.radius_benutzer', 'users') or [] %}
+        {% set ns = namespace(vlans={}) %}
+        {% for g in state_attr('sensor.radius_benutzer', 'groups_available') or [] %}{% set ns.vlans = dict(ns.vlans, **{g.name: g.vlan}) %}{% endfor %}
+        | Gerät | Gruppe | Status | zuletzt |
+        |:--|:--|:--|:--|
+        {% for x in u | sort(attribute='name') %}| **{{ x.name or x.username }}**{% if x.name %}<br><small>{{ x.username }}</small>{% endif %} | {% for g in x.groups %}{{ g }}{% if ns.vlans.get(g) and (g | regex_replace('[^0-9]', '')) != ns.vlans.get(g) %}<br><small>⚠️ VLAN {{ ns.vlans.get(g) }}</small>{% endif %}{% else %}–{% endfor %} | {% if x.disabled %}🔒 gesperrt{% elif x.online %}🟢 online{% else %}⚪ offline{% endif %} | {{ (x.last_seen[8:10] ~ '.' ~ x.last_seen[5:7] ~ '.' ~ x.last_seen[0:4] ~ ' ' ~ x.last_seen[11:]) if x.last_seen else '–' }} |
+        {% endfor %}
+    grid_options:
+      columns: full
+      rows: auto

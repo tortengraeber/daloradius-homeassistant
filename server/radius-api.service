@@ -1,0 +1,23 @@
+[Unit]
+Description=RADIUS-API für Home Assistant
+After=network-online.target mariadb.service
+Wants=network-online.target
+
+[Service]
+User=radius-api
+Group=radius-api
+EnvironmentFile=/etc/radius-api.env
+WorkingDirectory=/opt/radius-api
+ExecStart=/opt/radius-api/venv/bin/uvicorn radius_api:app --host 0.0.0.0 --port 8088 --no-access-log
+Restart=on-failure
+RestartSec=5
+
+# Absicherung
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+
+[Install]
+WantedBy=multi-user.target

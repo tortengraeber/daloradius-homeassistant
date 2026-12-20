@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# Echte Konfiguration mit Passwörtern/Token niemals einchecken
+*.env
+!*.env.example
+secrets.yaml
+
+# Editor / OS
+.DS_Store
+.vscode/
+.idea/
