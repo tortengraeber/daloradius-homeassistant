@@ -208,7 +208,7 @@ Konfiguration über `/etc/radius-api.env`, siehe `server/radius-api.env.example`
 - **Änderungen wirken bei der nächsten Anmeldung.** Sperre und VLAN-Wechsel prüft der Server nur bei einer vollständig neuen Anmeldung. Viele Geräte und Access Points verbinden sich mit zwischengespeicherten Schlüsseln neu, ohne RADIUS zu fragen. Zuverlässig wirkt es nach „Netzwerk ignorieren“ am Gerät oder einem *Kick/Reconnect* im Controller (z. B. UniFi).
 - **Private WLAN-Adresse** (iOS/Android) bei bekannten Geräten **ausschalten**. Sonst meldet sich das Gerät mit einer zufälligen MAC an und landet als unbekanntes Gerät im Gastnetz.
 - **Statistik braucht Accounting.** Die Access Points müssen RADIUS-Accounting (Port 1813) senden. Mit **Interim-Updates** (z. B. alle 300 s) aktualisieren sich die Datenmengen laufend statt erst beim Trennen.
-- „Heute“ zählt alle Sessions, die heute aktiv waren. Eine Verbindung über Mitternacht zählt mit ihrem gesamten Volumen.
+- **„Heute“** zählt nur das seit Mitternacht übertragene Volumen. Für Verbindungen, die über Mitternacht laufen, merkt sich die API den Zählerstand beim ersten Abruf des Tages (`/var/lib/radius-api/tageszaehler.json`). Am Tag der Installation fehlt deshalb der Anteil vor dem ersten Abruf.
 - Passwörter werden wie bei daloRADIUS üblich als `Cleartext-Password` gespeichert. Abgelehnte Logins werden **ohne** die eingegebenen Passwörter ausgegeben.
 
 Weitere Probleme und Lösungen: [docs/fehlerbehebung.md](docs/fehlerbehebung.md)

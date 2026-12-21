@@ -9,6 +9,8 @@ Group=radius-api
 EnvironmentFile=/etc/radius-api.env
 WorkingDirectory=/opt/radius-api
 ExecStart=/opt/radius-api/venv/bin/uvicorn radius_api:app --host 0.0.0.0 --port 8088 --no-access-log
+# Ordner für die Tageszähler (/var/lib/radius-api), trotz ProtectSystem beschreibbar
+StateDirectory=radius-api
 Restart=on-failure
 RestartSec=5
 

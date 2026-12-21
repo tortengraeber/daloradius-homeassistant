@@ -24,15 +24,21 @@ sections:
     grid_options:
       columns: 2
   - type: tile
-    entity: sensor.radius_download_heute
+    entity: sensor.radius_download_heute_anzeige
     name: Download
     grid_options:
       columns: 2
+    tap_action:
+      action: more-info
+      entity: sensor.radius_download_heute
   - type: tile
-    entity: sensor.radius_upload_heute
+    entity: sensor.radius_upload_heute_anzeige
     name: Upload
     grid_options:
       columns: 2
+    tap_action:
+      action: more-info
+      entity: sensor.radius_upload_heute
   - type: tile
     entity: sensor.radius_abgelehnte_logins
     name: Abgelehnt (1 h)
@@ -49,10 +55,11 @@ sections:
     title-card:
       type: markdown
       content: |
-        {% set ges = states('sensor.radius_nutzung_heute') | float(0) / 1000 %}
-        {% set dl = states('sensor.radius_download_heute') | float(0) / 1000 %}
-        {% set ul = states('sensor.radius_upload_heute') | float(0) / 1000 %}
-        ### 🍩 Verbrauch heute: {{ ('%.2f' | format(ges)) | replace('.', ',') }} GB <small>(↓ {{ ('%.2f' | format(dl)) | replace('.', ',') }} GB · ↑ {{ ('%.2f' | format(ul)) | replace('.', ',') }} GB)</small>
+        {%- macro gr(mb) -%}{%- set mb = mb | float(0) -%}{%- if mb | round(0) < 1000 -%}{{ mb | round(0) | int }} MB{%- else -%}{{ ('%.2f' | format(mb / 1000)) | replace('.', ',') }} GB{%- endif -%}{%- endmacro -%}
+        {% set ges = states('sensor.radius_nutzung_heute') | float(0) %}
+        {% set dl = states('sensor.radius_download_heute') | float(0) %}
+        {% set ul = states('sensor.radius_upload_heute') | float(0) %}
+        ### 🍩 Verbrauch heute: {{ gr(ges) }} <small>(↓ {{ gr(dl) }} · ↑ {{ gr(ul) }})</small>
     cards:
     - type: custom:config-template-card
       entities:
@@ -64,10 +71,10 @@ sections:
             const users = states['sensor.radius_benutzer']?.attributes?.users || [];
             const names = Object.fromEntries(users.map(u => [u.username, u.name || u.username]));
             const per = states['sensor.radius_nutzung_heute']?.attributes?.today_per_user || [];
-            const gb = mb => Math.round(mb / 100) / 10;
-            const top = per.slice(0, 7).map(x => ({ name: names[x.username] || x.username, gb: gb(x.total_mb) }));
-            top.push({ name: 'Rest', gb: gb(per.slice(7).reduce((s, x) => s + x.total_mb, 0)) });
-            while (top.length < 8) top.push({ name: '–', gb: 0 });
+            const r = mb => Math.round(mb * 10) / 10;
+            const top = per.slice(0, 7).map(x => ({ name: names[x.username] || x.username, mb: r(x.total_mb) }));
+            top.push({ name: 'Rest', mb: r(per.slice(7).reduce((s, x) => s + x.total_mb, 0)) });
+            while (top.length < 8) top.push({ name: '–', mb: 0 });
             return top;
           })()
       card:
@@ -85,18 +92,18 @@ sections:
               fontSize: 13px
           tooltip:
             y:
-              formatter: 'EVAL:(v) => Number(v).toLocaleString(''de-AT'', { maximumFractionDigits: 2 }) + '' GB'''
+              formatter: 'EVAL:(v) => (Math.round(v) < 1000 ? Math.round(v).toLocaleString(''de-AT'') + '' MB'' : (v / 1000).toLocaleString(''de-AT'', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + '' GB'')'
           plotOptions:
             pie:
               donut:
                 labels:
                   show: true
                   value:
-                    formatter: 'EVAL:(v) => Number(v).toLocaleString(''de-AT'', { maximumFractionDigits: 2 })'
+                    formatter: 'EVAL:(v) => (Math.round(v) < 1000 ? Math.round(v).toLocaleString(''de-AT'') + '' MB'' : (v / 1000).toLocaleString(''de-AT'', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + '' GB'')'
                   total:
                     show: true
                     label: Gesamt
-                    formatter: 'EVAL:(w) => w.globals.seriesTotals.reduce((a, b) => a + b, 0).toLocaleString(''de-AT'', { maximumFractionDigits: 2 }) + '' GB'''
+                    formatter: 'EVAL:(w) => ((v) => (Math.round(v) < 1000 ? Math.round(v).toLocaleString(''de-AT'') + '' MB'' : (v / 1000).toLocaleString(''de-AT'', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + '' GB''))(w.globals.seriesTotals.reduce((a, b) => a + b, 0))'
                     fontSize: 18px
                 size: 60%
           chart:
@@ -104,44 +111,28 @@ sections:
         series:
         - entity: sensor.radius_nutzung_heute
           name: ${top[0].name}
-          unit: GB
-          float_precision: 2
-          data_generator: return [[new Date().getTime(), ${top[0].gb}]];
+          data_generator: return [[new Date().getTime(), ${top[0].mb}]];
         - entity: sensor.radius_nutzung_heute
           name: ${top[1].name}
-          unit: GB
-          float_precision: 2
-          data_generator: return [[new Date().getTime(), ${top[1].gb}]];
+          data_generator: return [[new Date().getTime(), ${top[1].mb}]];
         - entity: sensor.radius_nutzung_heute
           name: ${top[2].name}
-          unit: GB
-          float_precision: 2
-          data_generator: return [[new Date().getTime(), ${top[2].gb}]];
+          data_generator: return [[new Date().getTime(), ${top[2].mb}]];
         - entity: sensor.radius_nutzung_heute
           name: ${top[3].name}
-          unit: GB
-          float_precision: 2
-          data_generator: return [[new Date().getTime(), ${top[3].gb}]];
+          data_generator: return [[new Date().getTime(), ${top[3].mb}]];
         - entity: sensor.radius_nutzung_heute
           name: ${top[4].name}
-          unit: GB
-          float_precision: 2
-          data_generator: return [[new Date().getTime(), ${top[4].gb}]];
+          data_generator: return [[new Date().getTime(), ${top[4].mb}]];
         - entity: sensor.radius_nutzung_heute
           name: ${top[5].name}
-          unit: GB
-          float_precision: 2
-          data_generator: return [[new Date().getTime(), ${top[5].gb}]];
+          data_generator: return [[new Date().getTime(), ${top[5].mb}]];
         - entity: sensor.radius_nutzung_heute
           name: ${top[6].name}
-          unit: GB
-          float_precision: 2
-          data_generator: return [[new Date().getTime(), ${top[6].gb}]];
+          data_generator: return [[new Date().getTime(), ${top[6].mb}]];
         - entity: sensor.radius_nutzung_heute
           name: ${top[7].name}
-          unit: GB
-          float_precision: 2
-          data_generator: return [[new Date().getTime(), ${top[7].gb}]];
+          data_generator: return [[new Date().getTime(), ${top[7].mb}]];
     grid_options:
       columns: full
       rows: auto
@@ -151,10 +142,11 @@ sections:
     title-card:
       type: markdown
       content: |
+        {%- macro gr(mb) -%}{%- set mb = mb | float(0) -%}{%- if mb | round(0) < 1000 -%}{{ mb | round(0) | int }} MB{%- else -%}{{ ('%.2f' | format(mb / 1000)) | replace('.', ',') }} GB{%- endif -%}{%- endmacro -%}
         {% set users = state_attr('sensor.radius_benutzer', 'users') or [] %}
         {% set v = state_attr('sensor.radius_nutzung_heute', 'today_per_user') or [] %}
         {% set summe = v | sum(attribute='total_mb') %}
-        ### 📊 Verbrauch je Gerät: {{ ('%.2f' | format(summe / 1000)) | replace('.', ',') }} GB · {{ v | count }} Geräte
+        ### 📊 Verbrauch je Gerät: {{ gr(summe) }} · {{ v | count }} Geräte
     cards:
     - type: markdown
       card_mod:
@@ -166,13 +158,14 @@ sections:
             th { position: sticky; top: 0; z-index: 1;
                  background: var(--ha-card-background, var(--card-background-color)); }
       content: |
+        {%- macro gr(mb) -%}{%- set mb = mb | float(0) -%}{%- if mb | round(0) < 1000 -%}{{ mb | round(0) | int }} MB{%- else -%}{{ ('%.2f' | format(mb / 1000)) | replace('.', ',') }} GB{%- endif -%}{%- endmacro -%}
         {% set users = state_attr('sensor.radius_benutzer', 'users') or [] %}
         {% set v = state_attr('sensor.radius_nutzung_heute', 'today_per_user') or [] %}
         {% set summe = v | sum(attribute='total_mb') %}
         {% if v | count == 0 %}*Noch keine Daten*{% else %}
         | # | Gerät | Gruppe | Gesamt | Anteil | ↓ Download | ↑ Upload | Sessions |
         |--:|:--|:--|--:|--:|--:|--:|--:|
-        {% for x in v %}{% set u = users | selectattr('username', 'eq', x.username) | list %}{% set name = u[0].name if u and u[0].name else x.username %}| {{ loop.index }} | **{{ name }}**{% if not u %} <small>(Gast)</small>{% endif %} | {{ (u[0].groups | first) if u and u[0].groups else '–' }} | **{{ ('%.2f' | format(x.total_mb / 1000)) | replace('.', ',') }} GB** | {{ ('%.1f' | format(100 * x.total_mb / summe)) | replace('.', ',') if summe else 0 }} % | {{ ('%.2f' | format(x.download_mb / 1000)) | replace('.', ',') }} GB | {{ ('%.2f' | format(x.upload_mb / 1000)) | replace('.', ',') }} GB | {{ x.sessions }} |
+        {% for x in v %}{% set u = users | selectattr('username', 'eq', x.username) | list %}{% set name = u[0].name if u and u[0].name else x.username %}| {{ loop.index }} | **{{ name }}**{% if not u %} <small>(Gast)</small>{% endif %} | {{ (u[0].groups | first) if u and u[0].groups else '–' }} | **{{ gr(x.total_mb) }}** | {{ ('%.1f' | format(100 * x.total_mb / summe)) | replace('.', ',') if summe else 0 }} % | {{ gr(x.download_mb) }} | {{ gr(x.upload_mb) }} | {{ x.sessions }} |
         {% endfor %}{% endif %}
     grid_options:
       columns: full
@@ -202,14 +195,15 @@ sections:
             th { position: sticky; top: 0; z-index: 1;
                  background: var(--ha-card-background, var(--card-background-color)); }
       content: |
+        {%- macro gr(mb) -%}{%- set mb = mb | float(0) -%}{%- if mb | round(0) < 1000 -%}{{ mb | round(0) | int }} MB{%- else -%}{{ ('%.2f' | format(mb / 1000)) | replace('.', ',') }} GB{%- endif -%}{%- endmacro -%}
         {% set users = state_attr('sensor.radius_benutzer', 'users') or [] %}
         {% set ns = namespace(vlans={}) %}
         {% for g in state_attr('sensor.radius_benutzer', 'groups_available') or [] %}{% set ns.vlans = dict(ns.vlans, **{g.name: g.vlan}) %}{% endfor %}
         {% set s = state_attr('sensor.radius_aktive_sessions', 'online') or [] %}
         {% if s | count == 0 %}*Niemand verbunden*{% else %}
-        | Gerät | Gruppe / VLAN | IP | seit | ↓ MB | ↑ MB |
+        | Gerät | Gruppe / VLAN | IP | seit | ↓ Download | ↑ Upload |
         |:--|:--|:--|:--|--:|--:|
-        {% for x in s | sort(attribute='download_mb', reverse=true) %}{% set u = users | selectattr('username', 'eq', x.username) | list %}{% set name = u[0].name if u and u[0].name else x.username %}{% set g = (u[0].groups | first) if u and u[0].groups else '' %}| **{{ name }}**{% if not u %} <small>(Gast)</small>{% endif %} | {{ g or '–' }}{% if ns.vlans.get(g) and (g | regex_replace('[^0-9]', '')) != ns.vlans.get(g) %} · ⚠️ VLAN {{ ns.vlans.get(g) }}{% endif %} | {{ x.ip or '–' }} | {{ (x.since[8:10] ~ '.' ~ x.since[5:7] ~ '.' ~ x.since[0:4] ~ ' ' ~ x.since[11:]) if x.since else '–' }} | {{ x.download_mb }} | {{ x.upload_mb }} |
+        {% for x in s | sort(attribute='download_mb', reverse=true) %}{% set u = users | selectattr('username', 'eq', x.username) | list %}{% set name = u[0].name if u and u[0].name else x.username %}{% set g = (u[0].groups | first) if u and u[0].groups else '' %}| **{{ name }}**{% if not u %} <small>(Gast)</small>{% endif %} | {{ g or '–' }}{% if ns.vlans.get(g) and (g | regex_replace('[^0-9]', '')) != ns.vlans.get(g) %} · ⚠️ VLAN {{ ns.vlans.get(g) }}{% endif %} | {{ x.ip or '–' }} | {{ (x.since[8:10] ~ '.' ~ x.since[5:7] ~ '.' ~ x.since[0:4] ~ ' ' ~ x.since[11:]) if x.since else '–' }} | {{ gr(x.download_mb) }} | {{ gr(x.upload_mb) }} |
         {% endfor %}{% endif %}
     grid_options:
       columns: full
@@ -229,6 +223,7 @@ sections:
       columns: full
   - type: markdown
     content: |
+      {%- macro gr(mb) -%}{%- set mb = mb | float(0) -%}{%- if mb | round(0) < 1000 -%}{{ mb | round(0) | int }} MB{%- else -%}{{ ('%.2f' | format(mb / 1000)) | replace('.', ',') }} GB{%- endif -%}{%- endmacro -%}
       {% set ziel = states('input_select.radius_benutzer').split(' — ') | last %}
       {% set u = (state_attr('sensor.radius_benutzer', 'users') or []) | selectattr('username', 'eq', ziel) | list | first | default(none) %}
       {% set sess = (state_attr('sensor.radius_aktive_sessions', 'online') or []) | selectattr('username', 'eq', ziel) | list %}
@@ -245,7 +240,7 @@ sections:
       {% else %}<ha-alert alert-type="warning" title="Offline">noch nie verbunden</ha-alert>
       {% endif %}
       **Gruppe:** {{ u.groups | join(', ') or 'keine' }}{% if ns.vlan %} · **VLAN {{ ns.vlan }}**{% endif %}<br>
-      **Verbrauch heute:** {{ ('%.2f' | format(use.total_mb / 1000)) | replace('.', ',') ~ ' GB' if use else '–' }}
+      **Verbrauch heute:** {{ gr(use.total_mb) if use else '–' }}
       {% endif %}
   - type: entities
     show_header_toggle: false

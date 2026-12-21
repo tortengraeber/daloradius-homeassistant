@@ -27,11 +27,13 @@ Lizenz: MIT
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import secrets
+import threading
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Iterator
 
 import pymysql
@@ -59,6 +61,9 @@ PASSWORD_ATTRIBUTE = os.getenv("RADIUS_PASSWORD_ATTRIBUTE", "Cleartext-Password"
 # Offene Sessions ohne Interim-Update seit X Minuten gelten als "hängengeblieben"
 # (z. B. Access Point neu gestartet, ohne Stop-Paket zu senden). 0 = aus.
 STALE_SESSION_MINUTES = int(os.getenv("RADIUS_STALE_SESSION_MINUTES", "0"))
+
+# Hier merkt sich die API die Zählerstände zu Tagesbeginn (für "Verbrauch heute")
+STATE_DIR = os.getenv("RADIUS_STATE_DIR", "/var/lib/radius-api")
 
 DISABLED_GROUP = "daloRADIUS-Disabled-Users"
 USERNAME_PATTERN = r"^[A-Za-z0-9._@:-]{1,64}$"
@@ -149,6 +154,74 @@ def set_userinfo(cur, username: str, fields: dict[str, str], creating: bool) -> 
             )
     except pymysql.MySQLError as exc:
         log.warning("userinfo für %s nicht aktualisiert: %s", username, exc)
+
+
+# --------------------------------------------------------------------------
+# Tagesverbrauch
+# --------------------------------------------------------------------------
+# radacct speichert je Session nur Gesamtzähler seit Verbindungsbeginn. Läuft eine
+# Session über Mitternacht (Apple TV & Co. bleiben oft tagelang verbunden), wäre
+# "heute" sonst das Volumen mehrerer Tage. Deshalb merken wir uns für solche
+# Sessions den Zählerstand beim ersten Abruf des Tages und zählen nur die Differenz.
+
+_baseline_lock = threading.Lock()
+
+
+def _baseline_path() -> str:
+    return os.path.join(STATE_DIR, "tageszaehler.json")
+
+
+def _load_baseline(today: str) -> dict:
+    try:
+        with open(_baseline_path(), encoding="utf-8") as f:
+            data = json.load(f)
+        if data.get("date") == today:
+            return data
+    except (OSError, ValueError):
+        pass
+    return {"date": today, "sessions": {}}
+
+
+def _save_baseline(data: dict) -> None:
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        tmp = _baseline_path() + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, _baseline_path())
+    except OSError as exc:
+        log.warning("Tageszähler nicht gespeichert (%s): %s", STATE_DIR, exc)
+
+
+def today_usage(rows: list[dict], midnight: datetime) -> dict[int, tuple[int, int]]:
+    """Liefert je radacctid die heute übertragenen Bytes (upload, download)."""
+    today = midnight.date().isoformat()
+    result: dict[int, tuple[int, int]] = {}
+    with _baseline_lock:
+        data = _load_baseline(today)
+        known = data["sessions"]
+        changed = False
+        for r in rows:
+            key = str(r["radacctid"])
+            up, down = int(r["acctinputoctets"] or 0), int(r["acctoutputoctets"] or 0)
+            start = r["acctstarttime"]
+            if start is not None and start >= midnight:
+                base_up, base_down = 0, 0                 # heute begonnen → alles zählt
+            elif key in known:
+                base_up, base_down = known[key]
+            else:
+                base_up, base_down = up, down             # erster Abruf heute → ab jetzt zählen
+                known[key] = [up, down]
+                changed = True
+            # Zähler kleiner als Basis (z. B. Zählerreset) → ab neuem Stand weiterzählen
+            if up < base_up or down < base_down:
+                base_up, base_down = min(up, base_up), min(down, base_down)
+                known[key] = [base_up, base_down]
+                changed = True
+            result[r["radacctid"]] = (up - base_up, down - base_down)
+        if changed:
+            _save_baseline(data)
+    return result
 
 
 # --------------------------------------------------------------------------
@@ -400,67 +473,28 @@ def enable_user(username: str) -> dict:
 
 @app.get("/stats", dependencies=[Depends(require_token)])
 def stats() -> dict:
-    stale_filter = ""
-    params: tuple = ()
-    if STALE_SESSION_MINUTES > 0:
-        stale_filter = ("AND COALESCE(acctupdatetime, acctstarttime) "
-                        "> NOW() - INTERVAL %s MINUTE")
-        params = (STALE_SESSION_MINUTES,)
-
     with db() as cur:
         cur.execute("SELECT COUNT(DISTINCT username) AS n FROM radcheck")
         users_total = cur.fetchone()["n"]
 
+        cur.execute("SELECT CURDATE() AS heute")
+        midnight = datetime.combine(cur.fetchone()["heute"], datetime.min.time())
+
+        # Alle Sessions, die heute aktiv waren oder noch offen sind
         cur.execute(
-            f"""
-            SELECT username, nasipaddress, callingstationid, framedipaddress,
-                   acctstarttime, acctsessiontime, acctinputoctets, acctoutputoctets
+            """
+            SELECT radacctid, username, nasipaddress, callingstationid, framedipaddress,
+                   acctstarttime, acctupdatetime, acctstoptime, acctsessiontime,
+                   acctinputoctets, acctoutputoctets
               FROM radacct
-             WHERE acctstoptime IS NULL {stale_filter}
+             WHERE acctstoptime IS NULL
+                OR acctstoptime >= %s
+                OR acctstarttime >= %s
              ORDER BY acctstarttime
             """,
-            params,
+            (midnight, midnight),
         )
-        online = [
-            {
-                "username": r["username"],
-                "mac": r["callingstationid"] or "",
-                "ip": r["framedipaddress"] or "",
-                "nas": r["nasipaddress"] or "",
-                "since": iso(r["acctstarttime"]),
-                "minutes": int(r["acctsessiontime"] or 0) // 60,
-                # Aus Sicht des Access Points: Input = vom Gerät gesendet (Upload)
-                "upload_mb": mb(r["acctinputoctets"]),
-                "download_mb": mb(r["acctoutputoctets"]),
-            }
-            for r in cur.fetchall()
-        ]
-
-        # Sessions, die heute aktiv waren (Sessions über Mitternacht zählen ganz)
-        cur.execute(
-            """
-            SELECT username,
-                   SUM(acctinputoctets)  AS up,
-                   SUM(acctoutputoctets) AS down,
-                   COUNT(*)              AS sessions
-              FROM radacct
-             WHERE acctstarttime >= CURDATE()
-                OR acctstoptime IS NULL
-                OR acctstoptime >= CURDATE()
-             GROUP BY username
-             ORDER BY SUM(acctinputoctets) + SUM(acctoutputoctets) DESC
-            """
-        )
-        per_user = [
-            {
-                "username": r["username"],
-                "upload_mb": mb(r["up"]),
-                "download_mb": mb(r["down"]),
-                "total_mb": mb(int(r["up"] or 0) + int(r["down"] or 0)),
-                "sessions": int(r["sessions"]),
-            }
-            for r in cur.fetchall()
-        ]
+        rows = cur.fetchall()
 
         cur.execute(
             "SELECT COUNT(*) AS n FROM radpostauth "
@@ -476,6 +510,58 @@ def stats() -> dict:
         recent_rejects = [
             {"username": r["username"], "time": iso(r["authdate"])} for r in cur.fetchall()
         ]
+
+    heute = today_usage(rows, midnight)
+
+    # Offene Sessions (optional ohne "hängengebliebene")
+    stale_limit = None
+    if STALE_SESSION_MINUTES > 0:
+        stale_limit = datetime.now() - timedelta(minutes=STALE_SESSION_MINUTES)
+    online = []
+    for r in rows:
+        if r["acctstoptime"] is not None:
+            continue
+        last = r["acctupdatetime"] or r["acctstarttime"]
+        if stale_limit and last and last < stale_limit:
+            continue
+        up, down = heute.get(r["radacctid"], (0, 0))
+        online.append({
+            "username": r["username"],
+            "mac": r["callingstationid"] or "",
+            "ip": r["framedipaddress"] or "",
+            "nas": r["nasipaddress"] or "",
+            "since": iso(r["acctstarttime"]),
+            "minutes": int(r["acctsessiontime"] or 0) // 60,
+            # Aus Sicht des Access Points: Input = vom Gerät gesendet (Upload)
+            "upload_mb": mb(up),                       # heute
+            "download_mb": mb(down),                   # heute
+            "session_upload_mb": mb(r["acctinputoctets"]),    # seit Verbindungsbeginn
+            "session_download_mb": mb(r["acctoutputoctets"]),
+        })
+
+    # Verbrauch heute je Gerät
+    summen: dict[str, dict] = {}
+    for r in rows:
+        up, down = heute.get(r["radacctid"], (0, 0))
+        e = summen.setdefault(r["username"], {"up": 0, "down": 0, "sessions": 0})
+        e["up"] += up
+        e["down"] += down
+        e["sessions"] += 1
+    per_user = sorted(
+        (
+            {
+                "username": name,
+                "upload_mb": mb(e["up"]),
+                "download_mb": mb(e["down"]),
+                "total_mb": mb(e["up"] + e["down"]),
+                "sessions": e["sessions"],
+            }
+            for name, e in summen.items()
+            if e["up"] + e["down"] > 0
+        ),
+        key=lambda x: x["total_mb"],
+        reverse=True,
+    )
 
     return {
         "users_total": users_total,

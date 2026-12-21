@@ -19,12 +19,12 @@ rest:
     scan_interval: 60
     timeout: 10
     sensor:
+      # Als Text (ohne Einheit) → Verlauf wird als Farbbalken angezeigt
       - name: RADIUS aktive Sessions
         unique_id: radius_aktive_sessions
         icon: mdi:lan-connect
-        unit_of_measurement: Sessions
-        state_class: measurement
-        value_template: "{{ value_json.active_sessions }}"
+        value_template: >-
+          {{ value_json.active_sessions }} {{ 'Session' if value_json.active_sessions == 1 else 'Sessions' }}
         json_attributes:
           - online
           - online_users
@@ -66,11 +66,12 @@ rest:
     scan_interval: 300
     timeout: 10
     sensor:
+      # Als Text (ohne Einheit) → Verlauf wird als Farbbalken angezeigt
       - name: RADIUS Benutzer
         unique_id: radius_benutzer
         icon: mdi:account-group
-        unit_of_measurement: Benutzer
-        value_template: "{{ value_json.count }}"
+        value_template: >-
+          {{ value_json.count }} {{ 'Gerät' if value_json.count == 1 else 'Geräte' }}
         json_attributes:
           - users
           - groups_available
@@ -115,6 +116,24 @@ template:
             {% if u.disabled %}{% set ns.t = 'Gesperrt · ' ~ ns.t %}{% endif %}
           {% endif %}
           {{ ns.t }}
+
+      # Download/Upload heute als Text: bis 999 MB in MB, ab 1000 MB in GB (für die Kacheln)
+      - name: RADIUS Download heute Anzeige
+        unique_id: radius_download_heute_anzeige
+        icon: mdi:download-network
+        availability: "{{ has_value('sensor.radius_download_heute') }}"
+        state: >-
+          {% set mb = states('sensor.radius_download_heute') | float(0) %}
+          {{ (mb | round(0) | int) ~ ' MB' if mb | round(0) < 1000
+             else ('%.2f' | format(mb / 1000)) | replace('.', ',') ~ ' GB' }}
+      - name: RADIUS Upload heute Anzeige
+        unique_id: radius_upload_heute_anzeige
+        icon: mdi:upload-network
+        availability: "{{ has_value('sensor.radius_upload_heute') }}"
+        state: >-
+          {% set mb = states('sensor.radius_upload_heute') | float(0) %}
+          {{ (mb | round(0) | int) ~ ' MB' if mb | round(0) < 1000
+             else ('%.2f' | format(mb / 1000)) | replace('.', ',') ~ ' GB' }}
 
 # ---------------------------------------------------------------------------
 # Auswahlfeld für den Benutzer, der bearbeitet/gesperrt/gelöscht wird
